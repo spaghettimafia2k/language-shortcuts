@@ -15,8 +15,8 @@ using Microsoft.Win32;
 
 [assembly: AssemblyTitle("Language Shortcuts")]
 [assembly: AssemblyProduct("Language Shortcuts")]
-[assembly: AssemblyVersion("1.1.1.0")]
-[assembly: AssemblyFileVersion("1.1.1.0")]
+[assembly: AssemblyVersion("1.1.2.0")]
+[assembly: AssemblyFileVersion("1.1.2.0")]
 
 static class Native
 {
@@ -795,12 +795,13 @@ class Host : NativeWindow
             {
                 if (!Clip.SetText(owner, converted)) return;
                 ours = Native.GetClipboardSequenceNumber();
+                if (Native.GetForegroundWindow() != window) return; // the user changed the window
                 Native.CtrlPlus('V');
             }
             IntPtr target = fromA ? b : a;
             if (switchKeyboard && target != IntPtr.Zero)
                 Native.PostMessage(FocusedWindow(window, thread), WM_INPUTLANGCHANGEREQUEST, IntPtr.Zero, target);
-            Thread.Sleep(500); // give slow apps time to read the clipboard
+            Thread.Sleep(1000); // give slow apps time to read the clipboard
         }
         finally
         {

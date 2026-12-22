@@ -470,8 +470,9 @@ enum Converter {
             // Clipboard history apps ignore items with this mark.
             board.setData(Data(), forType: NSPasteboard.PasteboardType("org.nspasteboard.TransientType"))
             ours = board.changeCount
+            guard NSWorkspace.shared.frontmostApplication?.processIdentifier == app?.processIdentifier else { return }
             press(active.commandKey("v", fallback: kVK_ANSI_V))
-            usleep(500_000) // give slow apps time to read the clipboard
+            usleep(1_000_000) // give slow apps time to read the clipboard
         }
         if switchKeyboard, let target = (fromA ? b : a).source { TISSelectInputSource(target) }
     }
