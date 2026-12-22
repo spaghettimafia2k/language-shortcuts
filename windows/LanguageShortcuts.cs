@@ -15,8 +15,8 @@ using Microsoft.Win32;
 
 [assembly: AssemblyTitle("Language Shortcuts")]
 [assembly: AssemblyProduct("Language Shortcuts")]
-[assembly: AssemblyVersion("1.0.0.0")]
-[assembly: AssemblyFileVersion("1.0.0.0")]
+[assembly: AssemblyVersion("1.1.0.0")]
+[assembly: AssemblyFileVersion("1.1.0.0")]
 
 static class Native
 {
@@ -92,36 +92,58 @@ static class Native
     }
 }
 
-// Converts text between two keyboard layouts, using the key tables of Windows itself.
-class LayoutPair
+// The characters that each key of one keyboard types.
+class Layout
 {
-    readonly Dictionary<string, string> aToB = new Dictionary<string, string>();
-    readonly Dictionary<string, string> bToA = new Dictionary<string, string>();
-    readonly HashSet<string> inA = new HashSet<string>();
-    readonly HashSet<string> inB = new HashSet<string>();
+    // Marks the output of a dead key, for example the acute accent on a Spanish keyboard.
+    public const char Dead = '\uE000';
+    const string UsKlid = "00000409";
 
-    public LayoutPair(IntPtr a, IntPtr b)
+    public readonly string[,] Keys;
+    public readonly bool Japanese;
+    static readonly Dictionary<string, Layout> cache = new Dictionary<string, Layout>();
+    static readonly uint[] scanCodes = ScanCodes();
+
+    Layout(IntPtr hkl, bool japanese)
     {
-        // Order matters: when one character is on two keys, the plain key wins.
+        Japanese = japanese;
+        Keys = new string[4, scanCodes.Length];
         for (int state = 0; state < 4; state++)
-            foreach (uint sc in ScanCodes())
-            {
-                string ca = Char(a, sc, state), cb = Char(b, sc, state);
-                if (ca != null) inA.Add(ca);
-                if (cb != null) inB.Add(cb);
-                if (ca == null || cb == null) continue;
-                if (!aToB.ContainsKey(ca)) aToB[ca] = cb;
-                if (!bToA.ContainsKey(cb)) bToA[cb] = ca;
-            }
+            for (int i = 0; i < scanCodes.Length; i++) Keys[state, i] = Char(hkl, scanCodes[i], state);
     }
 
-    static IEnumerable<uint> ScanCodes()
+    public static Layout Of(Keyboard k)
     {
-        for (uint i = 0x02; i <= 0x0D; i++) yield return i; // digit row
-        for (uint i = 0x10; i <= 0x1B; i++) yield return i; // Q row
-        for (uint i = 0x1E; i <= 0x29; i++) yield return i; // A row and grave
-        for (uint i = 0x2B; i <= 0x35; i++) yield return i; // backslash and Z row
-        yield return 0x56;                                  // extra ISO key
+        Layout result;
+        if (cache.TryGetValue(k.Name, out result)) return result;
+        // Japanese text is typed as romaji, on the same letter keys as an English keyboard.
+        if (k.Japanese) result = FromKlid(UsKlid, true);
+        else if (k.Handle != IntPtr.Zero) result = new Layout(k.Handle, false);
+        else result = FromKlid(k.Klid, false);
+        cache[k.Name] = result;
+        return result;
+    }
+
+    // Loads a layout that is part of Windows, reads it, and removes it again if the user did not install it.
+    public static Layout FromKlid(string klid, bool japanese)
+    {
+        IntPtr[] before = new IntPtr[Native.GetKeyboardLayoutList(0, null)];
+        Native.GetKeyboardLayoutList(before.Length, before);
+        IntPtr hkl = Native.LoadKeyboardLayout(klid, 0x80);
+        if (hkl == IntPtr.Zero) throw new InvalidOperationException("Windows cannot load keyboard " + klid);
+        try { return new Layout(hkl, japanese); }
+        finally { if (Array.IndexOf(before, hkl) < 0) Native.UnloadKeyboardLayout(hkl); }
+    }
+
+    static uint[] ScanCodes()
+    {
+        List<uint> list = new List<uint>();
+        for (uint i = 0x02; i <= 0x0D; i++) list.Add(i); // digit row
+        for (uint i = 0x10; i <= 0x1B; i++) list.Add(i); // Q row
+        for (uint i = 0x1E; i <= 0x29; i++) list.Add(i); // A row and grave
+        for (uint i = 0x2B; i <= 0x35; i++) list.Add(i); // backslash and Z row
+        list.Add(0x56);                                  // extra ISO key
+        return list.ToArray();
     }
 
     // state bit 0 = Shift, bit 1 = AltGr
@@ -135,41 +157,251 @@ class LayoutPair
         StringBuilder sb = new StringBuilder(8);
         // Flag 4: do not change the dead-key state of the system.
         int n = Native.ToUnicodeEx(vk, sc, keys, sb, sb.Capacity, 4, hkl);
-        if (n == 0 || sb.Length == 0) return null;
-        string s = n < 0 ? sb.ToString(0, 1) : sb.ToString(0, Math.Min(n, sb.Length));
-        return s[0] <= ' ' ? null : s;
+        if (n == 0 || sb.Length == 0 || sb[0] <= ' ') return null;
+        return n < 0 ? Dead + sb.ToString(0, 1) : sb.ToString(0, Math.Min(n, sb.Length));
+    }
+}
+
+// Accents: a dead key and the next letter make one character.
+static class Accent
+{
+    const string Spacing = "\u00B4'\u0384`^\u00A8\"~\u00B8\u02DA\u00B0\u02D8\u02C7\u02D9\u02DB\u02DD";
+    const string Combining = "\u0301\u0301\u0301\u0300\u0302\u0308\u0308\u0303\u0327\u030A\u030A\u0306\u030C\u0307\u0328\u030B";
+
+    public static string Mark(char spacing)
+    {
+        int i = Spacing.IndexOf(spacing);
+        return i < 0 ? null : Combining[i].ToString();
+    }
+
+    static string Join(char letter, string mark)
+    {
+        if (mark == null || !char.IsLetter(letter)) return null;
+        string s = (letter + mark).Normalize(NormalizationForm.FormC);
+        return s.Length == 1 ? s : null;
+    }
+
+    // Splits one character into its letter and its accent. Returns false if it has no single accent.
+    public static bool Split(char c, out string letter, out string mark)
+    {
+        letter = mark = null;
+        if (c < 0xC0 || char.IsSurrogate(c)) return false;
+        string s = c.ToString().Normalize(NormalizationForm.FormD);
+        if (s.Length != 2 || s[1] < 0x300 || s[1] > 0x36F) return false;
+        letter = s.Substring(0, 1);
+        mark = s.Substring(1);
+        return true;
+    }
+
+    // Text can hold an accent as a separate character after its letter. Make it one character.
+    public static string JoinMarks(string text)
+    {
+        StringBuilder r = new StringBuilder();
+        foreach (char c in text)
+        {
+            string joined = c >= 0x300 && c <= 0x36F && r.Length > 0 ? Join(r[r.Length - 1], c.ToString()) : null;
+            if (joined != null) r[r.Length - 1] = joined[0];
+            else r.Append(c);
+        }
+        return r.ToString();
+    }
+
+    public static string ApplyDeadKeys(string text)
+    {
+        StringBuilder r = new StringBuilder();
+        for (int i = 0; i < text.Length; i++)
+        {
+            if (text[i] != Layout.Dead || i + 1 >= text.Length) { r.Append(text[i]); continue; }
+            char accent = text[++i];
+            string joined = i + 1 < text.Length ? Join(text[i + 1], Mark(accent)) : null;
+            if (joined != null) { r.Append(joined); i++; }
+            else
+            {
+                r.Append(accent);
+                if (i + 1 < text.Length && text[i + 1] == ' ') i++; // accent + Space types the accent only
+            }
+        }
+        return r.ToString();
+    }
+}
+
+// Japanese: romaji to hiragana and back. Kanji stays as it is.
+static class Kana
+{
+    // kana, then its spellings. The first spelling is used from kana to romaji.
+    const string Table =
+        "あ a|い i|う u|え e|お o|か ka|き ki|く ku|け ke|こ ko|が ga|ぎ gi|ぐ gu|げ ge|ご go|さ sa|し shi si ci|す su|" +
+        "せ se|そ so|ざ za|じ ji zi|ず zu|ぜ ze|ぞ zo|た ta|ち chi ti|つ tsu tu|て te|と to|だ da|ぢ di|づ du|で de|ど do|" +
+        "な na|に ni|ぬ nu|ね ne|の no|は ha|ひ hi|ふ fu hu|へ he|ほ ho|ば ba|び bi|ぶ bu|べ be|ぼ bo|ぱ pa|ぴ pi|ぷ pu|" +
+        "ぺ pe|ぽ po|ま ma|み mi|む mu|め me|も mo|ら ra|り ri|る ru|れ re|ろ ro|や ya|ゆ yu|よ yo|わ wa|を wo|うぃ wi|" +
+        "うぇ we|ゔ vu|きゃ kya|きぃ kyi|きゅ kyu|きぇ kye|きょ kyo|ぎゃ gya|ぎぃ gyi|ぎゅ gyu|ぎぇ gye|ぎょ gyo|にゃ nya|にぃ nyi|" +
+        "にゅ nyu|にぇ nye|にょ nyo|ひゃ hya|ひぃ hyi|ひゅ hyu|ひぇ hye|ひょ hyo|びゃ bya|びぃ byi|びゅ byu|びぇ bye|びょ byo|" +
+        "ぴゃ pya|ぴぃ pyi|ぴゅ pyu|ぴぇ pye|ぴょ pyo|みゃ mya|みぃ myi|みゅ myu|みぇ mye|みょ myo|りゃ rya|りぃ ryi|りゅ ryu|" +
+        "りぇ rye|りょ ryo|しゃ sha sya|ちゃ cha tya cya|じゃ ja zya jya|ぢゃ dya|しゅ shu syu|ちゅ chu tyu cyu|" +
+        "じゅ ju zyu jyu|ぢゅ dyu|しょ sho syo|ちょ cho tyo cyo|じょ jo zyo jyo|ぢょ dyo|しぇ she sye|ちぇ che tye|" +
+        "じぇ je zye|てぃ thi|でぃ dhi|とぅ twu|どぅ dwu|ふぁ fa|ゔぁ va|ふぃ fi|ゔぃ vi|ふぇ fe|ゔぇ ve|ふぉ fo|ゔぉ vo|くぁ qa|" +
+        "くぃ qi|くぇ qe|くぉ qo|ぁ la xa|ぃ li xi|ぅ lu xu|ぇ le xe|ぉ lo xo|ゃ lya xya|ゅ lyu xyu|ょ lyo xyo|" +
+        "ゎ lwa xwa|っ ltu xtu ltsu xtsu|。 .|、 ,|ー -|「 [|」 ]|・ /|？ ?|！ !|〜 ~";
+
+    static readonly Dictionary<string, string> toKana = new Dictionary<string, string>();
+    static readonly Dictionary<string, string> toRomaji = new Dictionary<string, string>();
+
+    static Kana()
+    {
+        foreach (string row in Table.Split('|'))
+        {
+            string[] w = row.Split(' ');
+            toRomaji[w[0]] = w[1];
+            for (int i = 1; i < w.Length; i++) toKana[w[i]] = w[0];
+        }
+    }
+
+    public static bool IsJapanese(char c)
+    {
+        return (c >= 0x3001 && c <= 0x30FF) || (c >= 0x4E00 && c <= 0x9FFF) || (c >= 0xFF01 && c <= 0xFF5E);
+    }
+
+    static bool IsVowelOrY(char c) { return "aiueoy".IndexOf(c) >= 0; }
+
+    public static string ToKana(string text)
+    {
+        string low = text.ToLowerInvariant();
+        StringBuilder r = new StringBuilder();
+        for (int i = 0; i < low.Length; )
+        {
+            char c = low[i], next = i + 1 < low.Length ? low[i + 1] : '\0', third = i + 2 < low.Length ? low[i + 2] : '\0';
+            string hit = null;
+            int len = Math.Min(4, low.Length - i);
+            for (; len > 0; len--) if (toKana.TryGetValue(low.Substring(i, len), out hit)) break;
+            if (hit != null) { r.Append(hit); i += len; }
+            else if (c == 'n')
+            {
+                r.Append('\u3093');
+                // "nn" is one n-kana, but "nni" is n-kana + ni, as in "konnichiha".
+                i += next == '\'' || (next == 'n' && (third == '\0' || !IsVowelOrY(third))) ? 2 : 1;
+            }
+            else if (c >= 'a' && c <= 'z' && (c == next || (c == 't' && next == 'c'))) { r.Append('\u3063'); i++; }
+            else r.Append(text[i++]);
+        }
+        return r.ToString();
+    }
+
+    public static string ToRomaji(string text)
+    {
+        StringBuilder s = new StringBuilder();
+        foreach (char c in text) s.Append(c >= 0x30A1 && c <= 0x30F6 ? (char)(c - 0x60) : c); // katakana
+        string kana = s.ToString();
+        StringBuilder r = new StringBuilder();
+        for (int i = 0; i < kana.Length; )
+        {
+            int len;
+            string part = Romaji(kana, i, out len);
+            string next = "";
+            int unused;
+            if (i + len < kana.Length) next = Romaji(kana, i + len, out unused);
+            char n = next.Length > 0 ? next[0] : '\0';
+            if (kana[i] == '\u3093') part = IsVowelOrY(n) && n != '\0' ? "n'" : "n";
+            else if (kana[i] == '\u3063' && len == 1 && n >= 'a' && n <= 'z' && n != 'n' && "aiueo".IndexOf(n) < 0) part = n.ToString();
+            r.Append(part);
+            i += len;
+        }
+        return r.ToString();
+    }
+
+    static string Romaji(string kana, int i, out int len)
+    {
+        string hit;
+        for (len = Math.Min(2, kana.Length - i); len > 0; len--)
+            if (toRomaji.TryGetValue(kana.Substring(i, len), out hit)) return hit;
+        len = 1;
+        char c = kana[i];
+        if (c == '\u3093') return "n";
+        if (c >= 0xFF01 && c <= 0xFF5E) return ((char)(c - 0xFEE0)).ToString(); // full-width letters
+        return c == '\u3000' ? " " : c.ToString();
+    }
+}
+
+// Converts text between two keyboards.
+class LayoutPair
+{
+    readonly Layout a, b;
+    readonly Dictionary<string, string> aToB = new Dictionary<string, string>();
+    readonly Dictionary<string, string> bToA = new Dictionary<string, string>();
+    readonly HashSet<string> inA = new HashSet<string>();
+    readonly HashSet<string> inB = new HashSet<string>();
+
+    public LayoutPair(Layout a, Layout b)
+    {
+        this.a = a;
+        this.b = b;
+        // Order matters: when one character is on two keys, the plain key wins.
+        for (int state = 0; state < 4; state++)
+            for (int i = 0; i < a.Keys.GetLength(1); i++)
+            {
+                string ca = a.Keys[state, i], cb = b.Keys[state, i];
+                Add(ca, cb, aToB, inA);
+                Add(cb, ca, bToA, inB);
+            }
+    }
+
+    static void Add(string from, string to, Dictionary<string, string> map, HashSet<string> set)
+    {
+        if (from == null) return;
+        string mark = null;
+        if (from[0] == Layout.Dead) { from = from.Substring(1); mark = Accent.Mark(from[0]); }
+        foreach (string s in new[] { from, mark })
+        {
+            if (s == null) continue;
+            set.Add(s);
+            if (to != null && !map.ContainsKey(s)) map[s] = to;
+        }
+    }
+
+    static bool CanType(Layout layout, HashSet<string> set, char c)
+    {
+        if (layout.Japanese) return Kana.IsJapanese(c);
+        string letter, mark;
+        return set.Contains(c.ToString())
+            || (Accent.Split(c, out letter, out mark) && set.Contains(letter) && set.Contains(mark));
     }
 
     // Uses the characters that only one of the two layouts can type. Null means the text does not tell.
     public bool? IsFromA(string text)
     {
-        int a = 0, b = 0;
-        foreach (char c in text)
+        int na = 0, nb = 0;
+        foreach (char c in Accent.JoinMarks(text))
         {
-            string s = c.ToString();
-            bool isA = inA.Contains(s), isB = inB.Contains(s);
-            if (isA && !isB) a++;
-            if (isB && !isA) b++;
+            bool isA = CanType(a, inA, c), isB = CanType(b, inB, c);
+            if (isA && !isB) na++;
+            if (isB && !isA) nb++;
         }
-        if (a == b) return null;
-        return a > b;
+        if (na == nb) return null;
+        return na > nb;
     }
 
     public string Convert(string text, bool fromA)
     {
         Dictionary<string, string> map = fromA ? aToB : bToA;
+        text = Accent.JoinMarks(text);
+        if ((fromA ? a : b).Japanese) text = Kana.ToRomaji(text);
         StringBuilder result = new StringBuilder();
         for (int i = 0; i < text.Length; )
         {
             // Some keys type more than one character (Arabic lam-alef), so try the longest match first.
             int len = Math.Min(3, text.Length - i);
-            string hit = null;
+            string hit = null, letter, mark, key;
             for (; len > 0; len--)
                 if (map.TryGetValue(text.Substring(i, len), out hit)) break;
             if (hit != null) { result.Append(hit); i += len; }
+            else if (Accent.Split(text[i], out letter, out mark) && map.TryGetValue(mark, out hit))
+            {
+                result.Append(hit).Append(map.TryGetValue(letter, out key) ? key : letter);
+                i++;
+            }
             else result.Append(text[i++]);
         }
-        return result.ToString();
+        string s = Accent.ApplyDeadKeys(result.ToString());
+        return (fromA ? b : a).Japanese ? Kana.ToKana(s) : s;
     }
 }
 
@@ -207,7 +439,9 @@ static class Clip
     {
         IntPtr h = Native.GlobalAlloc(2, new UIntPtr((uint)Math.Max(1, data.Length)));
         if (h == IntPtr.Zero) return;
-        Marshal.Copy(data, 0, Native.GlobalLock(h), data.Length);
+        IntPtr p = Native.GlobalLock(h);
+        if (p == IntPtr.Zero) { Native.GlobalFree(h); return; }
+        Marshal.Copy(data, 0, p, data.Length);
         Native.GlobalUnlock(h);
         if (Native.SetClipboardData(format, h) == IntPtr.Zero) Native.GlobalFree(h);
     }
@@ -283,9 +517,34 @@ static class Clip
 
 class Keyboard
 {
-    public IntPtr Handle;
+    public IntPtr Handle; // zero: part of Windows, but not installed by the user
+    public string Klid;
     public string Name;
-    public override string ToString() { return Name; }
+    public int Language;
+    public bool Japanese { get { return Language == 0x0411; } }
+    public override string ToString() { return Handle == IntPtr.Zero ? Name + " (not installed)" : Name; }
+
+    // Languages that work without installation. Other languages work when the user installs their keyboard.
+    static readonly string[] builtIn = {
+        "00000409", "English (US)", "0000041E", "Thai", "0000040A", "Spanish (Spain)", "0000080A", "Spanish (Latin America)",
+        "0000040C", "French", "00000411", "Japanese (romaji)", "00000407", "German", "00000410", "Italian",
+        "00010416", "Portuguese (Brazil)", "00000816", "Portuguese (Portugal)", "00000419", "Russian",
+        "00020422", "Ukrainian", "00000408", "Greek", "00000401", "Arabic", "0002040D", "Hebrew",
+    };
+
+    static List<Keyboard> BuiltIn()
+    {
+        List<Keyboard> list = new List<Keyboard>();
+        for (int i = 0; i < builtIn.Length; i += 2)
+        {
+            Keyboard k = new Keyboard();
+            k.Klid = builtIn[i];
+            k.Name = builtIn[i + 1];
+            k.Language = System.Convert.ToInt32(k.Klid.Substring(4), 16);
+            list.Add(k);
+        }
+        return list;
+    }
 
     public static List<Keyboard> Installed()
     {
@@ -294,10 +553,31 @@ class Keyboard
         {
             Keyboard k = new Keyboard();
             k.Handle = lang.Handle;
+            k.Language = (int)(lang.Handle.ToInt64() & 0xFFFF);
             k.Name = lang.Culture.EnglishName + " - " + lang.LayoutName;
             list.Add(k);
         }
         return list;
+    }
+
+    // The installed keyboards first, then the built-in languages that are not installed.
+    public static List<Keyboard> All()
+    {
+        List<Keyboard> list = Installed();
+        int count = list.Count;
+        foreach (Keyboard k in BuiltIn())
+            if (!list.GetRange(0, count).Exists(x => x.Language == k.Language)) list.Add(k);
+        return list;
+    }
+
+    // If the user installs a built-in language later, its saved name points to the installed keyboard.
+    public static Keyboard Find(string name)
+    {
+        List<Keyboard> all = All();
+        Keyboard k = all.Find(x => x.Name == name);
+        if (k != null) return k;
+        Keyboard old = BuiltIn().Find(x => x.Name == name);
+        return old == null ? null : all.Find(x => x.Language == old.Language);
     }
 }
 
@@ -318,14 +598,21 @@ class Settings
         using (RegistryKey k = Registry.CurrentUser.OpenSubKey(Key))
         {
             if (k == null) return s;
-            uint mods = System.Convert.ToUInt32(k.GetValue("Mods", (int)s.Mods));
-            uint vk = System.Convert.ToUInt32(k.GetValue("Vk", (int)s.Vk));
+            uint mods = (uint)Number(k, "Mods", (int)s.Mods);
+            uint vk = (uint)Number(k, "Vk", (int)s.Vk);
             if (Problem(mods, vk) == null) { s.Mods = mods; s.Vk = vk; }
             s.First = k.GetValue("First", "").ToString();
             s.Second = k.GetValue("Second", "").ToString();
-            s.SwitchKeyboard = System.Convert.ToInt32(k.GetValue("SwitchKeyboard", 1)) != 0;
+            s.SwitchKeyboard = Number(k, "SwitchKeyboard", 1) != 0;
         }
         return s;
+    }
+
+    // A damaged value must not stop the app at start.
+    static int Number(RegistryKey k, string name, int fallback)
+    {
+        object v = k.GetValue(name);
+        return v is int ? (int)v : fallback;
     }
 
     public void Save()
@@ -345,6 +632,7 @@ class Settings
     // Returns the reason why a shortcut is not allowed, or null.
     public static string Problem(uint mods, uint vk)
     {
+        if (vk > 0xFE || (mods & ~(Alt | Ctrl | Shift | Win)) != 0) return "This shortcut is not valid.";
         if (vk == 0) return "Press one more key together with Ctrl, Alt, Shift or Win.";
         if ((mods & (Alt | Ctrl | Win)) == 0) return "Use 2 or more keys. Include Ctrl, Alt or Win.";
         if (mods == Ctrl && (vk == 'C' || vk == 'V')) return "Ctrl+C and Ctrl+V are reserved for copy and paste.";
@@ -365,27 +653,18 @@ class Settings
         return s + (Keys)vk;
     }
 
-    // Finds the two chosen keyboards. Falls back to the first two different ones.
+    // Finds the two chosen keyboards. Falls back to the first two different installed ones.
     public bool Pick(out Keyboard a, out Keyboard b)
     {
-        List<Keyboard> all = Keyboard.Installed();
-        a = all.Find(k => k.Name == First);
-        b = all.Find(k => k.Name == Second);
-        if (a == null)
-        {
-            Keyboard other = b;
-            a = all.Find(k => other == null || k.Handle != other.Handle);
-        }
-        if (b == null)
-        {
-            Keyboard other = a;
-            b = all.Find(k => other != null && k.Handle != other.Handle && LangOf(k) != LangOf(other))
-                ?? all.Find(k => other != null && k.Handle != other.Handle);
-        }
-        return a != null && b != null && a.Handle != b.Handle;
+        List<Keyboard> installed = Keyboard.Installed();
+        Keyboard x = Keyboard.Find(First), y = Keyboard.Find(Second);
+        if (x == null) x = installed.Find(k => y == null || k.Name != y.Name);
+        if (y == null)
+            y = installed.Find(k => x != null && k.Language != x.Language) ?? installed.Find(k => x != null && k.Name != x.Name);
+        a = x;
+        b = y;
+        return a != null && b != null && a.Name != b.Name;
     }
-
-    static long LangOf(Keyboard k) { return k.Handle.ToInt64() & 0xFFFF; }
 }
 
 // Hidden window that owns the shortcut, the tray icon and the conversion.
@@ -456,7 +735,7 @@ class Host : NativeWindow
 
     protected override void WndProc(ref Message m)
     {
-        if (m.Msg == WM_HOTKEY) Start();
+        if (m.Msg == WM_HOTKEY && m.WParam.ToInt64() == 1) Start();
         else if (m.Msg == WM_QUIT_APP) Quit();
         else if (m.Msg == WM_SHOW_SETTINGS) ShowSettings();
         base.WndProc(ref m);
@@ -469,21 +748,25 @@ class Host : NativeWindow
         if (!Settings.Pick(out a, out b))
         {
             busy = 0;
-            Tell("Add a second keyboard language in Windows Settings first.");
+            Tell("Choose two languages in the settings first.");
+            ShowSettings();
             return;
         }
         bool switchKeyboard = Settings.SwitchKeyboard;
+        LayoutPair pair;
+        try { pair = new LayoutPair(Layout.Of(a), Layout.Of(b)); }
+        catch (InvalidOperationException e) { busy = 0; Tell(e.Message); return; }
         IntPtr owner = Handle;
         // A worker thread, because this window must answer clipboard messages while the other app copies.
         ThreadPool.QueueUserWorkItem(delegate
         {
-            try { Run(owner, a.Handle, b.Handle, switchKeyboard); }
+            try { Run(owner, pair, a.Handle, b.Handle, switchKeyboard); }
             catch (Exception e) { Debug.WriteLine(e); }
             finally { Interlocked.Exchange(ref busy, 0); }
         });
     }
 
-    static void Run(IntPtr owner, IntPtr a, IntPtr b, bool switchKeyboard)
+    static void Run(IntPtr owner, LayoutPair pair, IntPtr a, IntPtr b, bool switchKeyboard)
     {
         IntPtr window = Native.GetForegroundWindow();
         if (window == IntPtr.Zero || IsTerminal(window)) return;
@@ -504,7 +787,6 @@ class Host : NativeWindow
             string text = Clip.GetText(owner);
             if (string.IsNullOrEmpty(text)) return;
 
-            LayoutPair pair = new LayoutPair(a, b);
             bool fromA = pair.IsFromA(text) ?? (Native.GetKeyboardLayout(thread) != b);
             string converted = pair.Convert(text, fromA);
 
@@ -515,8 +797,9 @@ class Host : NativeWindow
                 ours = Native.GetClipboardSequenceNumber();
                 Native.CtrlPlus('V');
             }
-            if (switchKeyboard)
-                Native.PostMessage(FocusedWindow(window, thread), WM_INPUTLANGCHANGEREQUEST, IntPtr.Zero, fromA ? b : a);
+            IntPtr target = fromA ? b : a;
+            if (switchKeyboard && target != IntPtr.Zero)
+                Native.PostMessage(FocusedWindow(window, thread), WM_INPUTLANGCHANGEREQUEST, IntPtr.Zero, target);
             Thread.Sleep(500); // give slow apps time to read the clipboard
         }
         finally
@@ -555,7 +838,7 @@ class Host : NativeWindow
     {
         int i = 0;
         for (; i < 80 && Native.GetClipboardSequenceNumber() == before; i++) Thread.Sleep(10);
-        if (i == 80) return false;
+        if (Native.GetClipboardSequenceNumber() == before) return false;
         // Many apps write several formats. Wait until the number stops changing.
         uint last;
         do { last = Native.GetClipboardSequenceNumber(); Thread.Sleep(30); }
@@ -623,9 +906,9 @@ class SettingsForm : Form
         AddLabel("Shortcut: click the box, then press 2 or more keys together", 16);
         Place(box, 40, 28);
         box.Font = new Font("Segoe UI", 12F);
-        AddLabel("Keyboard 1", 90);
+        AddLabel("Language 1", 90);
         Place(first, 112, 28);
-        AddLabel("Keyboard 2", 152);
+        AddLabel("Language 2", 152);
         Place(second, 174, 28);
         Place(switchKeyboard, 214, 26);
         switchKeyboard.Text = "Also switch the active keyboard after a conversion";
@@ -638,15 +921,15 @@ class SettingsForm : Form
         Controls.Add(save);
 
         first.DropDownStyle = second.DropDownStyle = ComboBoxStyle.DropDownList;
-        foreach (Keyboard k in Keyboard.Installed()) { first.Items.Add(k); second.Items.Add(k); }
+        foreach (Keyboard k in Keyboard.All()) { first.Items.Add(k); second.Items.Add(k); }
         Keyboard a, b;
         bool ok = host.Settings.Pick(out a, out b);
-        if (a != null) first.SelectedIndex = first.FindStringExact(a.Name);
-        if (b != null) second.SelectedIndex = second.FindStringExact(b.Name);
+        if (a != null) first.SelectedIndex = first.FindStringExact(a.ToString());
+        if (b != null) second.SelectedIndex = second.FindStringExact(b.ToString());
         switchKeyboard.Checked = host.Settings.SwitchKeyboard;
         box.Set(host.Settings.Mods, host.Settings.Vk);
         Say(ok ? "Select text in any app, then press the shortcut."
-               : "Only one keyboard is installed. Add a second language in Windows Settings, then open this window again.", !ok);
+               : "Choose the second language, then click Save.", !ok);
 
         box.Enter += delegate { host.Unregister(); };
         box.Leave += delegate { host.Register(); };
@@ -677,7 +960,7 @@ class SettingsForm : Form
     {
         string problem = Settings.Problem(box.Mods, box.Vk);
         Keyboard a = first.SelectedItem as Keyboard, b = second.SelectedItem as Keyboard;
-        if (problem == null && (a == null || b == null || a.Handle == b.Handle)) problem = "Choose two different keyboards.";
+        if (problem == null && (a == null || b == null || a.Name == b.Name)) problem = "Choose two different languages.";
         if (problem != null) { Say(problem, true); return; }
 
         uint oldMods = host.Settings.Mods, oldVk = host.Settings.Vk;
@@ -707,8 +990,11 @@ static class Installer
     static readonly string Dir = Path.Combine(
         Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), @"Programs\LanguageShortcuts");
     static readonly string Exe = Path.Combine(Dir, "LanguageShortcuts.exe");
-    static readonly string Link = Path.Combine(
-        Environment.GetFolderPath(Environment.SpecialFolder.Programs), "Language Shortcuts.lnk");
+    // Start menu and desktop
+    static readonly string[] Links = {
+        Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Programs), "Language Shortcuts.lnk"),
+        Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory), "Language Shortcuts.lnk"),
+    };
 
     public static bool IsInstalledCopy
     {
@@ -732,15 +1018,15 @@ static class Installer
             k.SetValue("NoModify", 1);
             k.SetValue("NoRepair", 1);
         }
-        CreateLink();
+        foreach (string link in Links) CreateLink(link);
         Process.Start(Exe);
     }
 
-    static void CreateLink()
+    static void CreateLink(string path)
     {
         Type t = Type.GetTypeFromProgID("WScript.Shell");
         object shell = Activator.CreateInstance(t);
-        object link = t.InvokeMember("CreateShortcut", BindingFlags.InvokeMethod, null, shell, new object[] { Link });
+        object link = t.InvokeMember("CreateShortcut", BindingFlags.InvokeMethod, null, shell, new object[] { path });
         link.GetType().InvokeMember("TargetPath", BindingFlags.SetProperty, null, link, new object[] { Exe });
         link.GetType().InvokeMember("Save", BindingFlags.InvokeMethod, null, link, null);
     }
@@ -756,7 +1042,7 @@ static class Installer
         using (RegistryKey k = Registry.CurrentUser.CreateSubKey(RunKey)) k.DeleteValue("LanguageShortcuts", false);
         Registry.CurrentUser.DeleteSubKeyTree(UninstallKey, false);
         Settings.Delete();
-        File.Delete(Link);
+        foreach (string link in Links) File.Delete(link);
         Native.PostMessage(Native.FindWindow(null, Host.Title), Host.WM_QUIT_APP, IntPtr.Zero, IntPtr.Zero);
         // A running program cannot delete itself, so cmd deletes the two fixed paths after a short wait.
         ProcessStartInfo p = new ProcessStartInfo("cmd.exe",
@@ -824,28 +1110,60 @@ static class Program
         return 0;
     }
 
-    // Checks the conversion with the real English and Thai layouts of Windows. The exit code is the number of failures.
+    // Checks the conversion with the real layouts of Windows. The exit code is the number of failures.
     static int SelfTest()
     {
-        IntPtr[] before = new IntPtr[64];
-        int count = Native.GetKeyboardLayoutList(before.Length, before);
-        IntPtr en = Native.LoadKeyboardLayout("00000409", 0x80), th = Native.LoadKeyboardLayout("0000041E", 0x80);
-        LayoutPair p = new LayoutPair(en, th);
-        string hello = "\u0E49\u0E33\u0E2A\u0E2A\u0E19";                     // "hello" typed on the Thai keyboard
-        string sawasdee = "\u0E2A\u0E27\u0E31\u0E2A\u0E14\u0E35";            // "l;ylfu" typed on the Thai keyboard
+        Dictionary<string, Layout> layouts = new Dictionary<string, Layout>();
+        layouts["en"] = Layout.FromKlid("00000409", false);
+        layouts["th"] = Layout.FromKlid("0000041E", false);
+        layouts["es"] = Layout.FromKlid("0000040A", false);
+        layouts["fr"] = Layout.FromKlid("0000040C", false);
+        layouts["ru"] = Layout.FromKlid("00000419", false);
+        layouts["ja"] = Layout.FromKlid("00000409", true);
+        // Each row is checked in both directions.
+        string[,] rows = {
+            { "en", "th", "l;ylfu", "\u0E2A\u0E27\u0E31\u0E2A\u0E14\u0E35" },
+            { "en", "th", "hello", "\u0E49\u0E33\u0E2A\u0E2A\u0E19" },
+            { "en", "es", "canci'on", "canci\u00F3n" },
+            { "en", "es", "ma;ana", "ma\u00F1ana" },
+            { "en", "fr", "[etes", "\u00EAtes" },
+            { "en", "fr", "2t2", "\u00E9t\u00E9" },
+            { "en", "fr", "qwerty", "azerty" },
+            { "en", "fr", "bonjourm 9q vq", "bonjour, \u00E7a va" },
+            { "en", "ja", "konnichiha", "\u3053\u3093\u306B\u3061\u306F" },
+            { "en", "ja", "hello", "\u3078\u3063\u3049" },
+            { "en", "ja", "toukyou", "\u3068\u3046\u304D\u3087\u3046" },
+            { "en", "ja", "gakkou.", "\u304C\u3063\u3053\u3046\u3002" },
+            { "en", "ja", "ra-men", "\u3089\u30FC\u3081\u3093" },
+            { "en", "ja", "kon'ya", "\u3053\u3093\u3084" },
+            { "en", "ja", "zasshi", "\u3056\u3063\u3057" },
+            { "fr", "ja", "sqkurq", "\u3055\u304F\u3089" },
+            { "en", "ru", "ghbdtn", "\u043F\u0440\u0438\u0432\u0435\u0442" },
+        };
         int failed = 0;
+        for (int i = 0; i < rows.GetLength(0); i++)
+        {
+            LayoutPair q = new LayoutPair(layouts[rows[i, 0]], layouts[rows[i, 1]]);
+            if (q.Convert(rows[i, 2], true) != rows[i, 3]) failed++;
+            if (q.Convert(rows[i, 3], false) != rows[i, 2]) failed++;
+        }
+        LayoutPair p = new LayoutPair(layouts["en"], layouts["th"]), j = new LayoutPair(layouts["en"], layouts["ja"]);
+        LayoutPair e = new LayoutPair(layouts["en"], layouts["es"]);
         if (p.IsFromA("l;ylfu") != true) failed++;
-        if (p.IsFromA(hello) != false) failed++;
+        if (p.IsFromA(rows[1, 3]) != false) failed++;
         if (p.IsFromA("  \r\n") != null) failed++;
-        if (p.Convert("l;ylfu", true) != sawasdee) failed++;
-        if (p.Convert(hello, false) != "hello") failed++;
-        if (p.Convert(sawasdee + "\r\n 2024", false) != "l;ylfu\r\n 2024") failed++;
+        if (p.Convert(rows[0, 3] + "\r\n 2024", false) != "l;ylfu\r\n 2024") failed++;
         string all = "The quick brown fox JUMPS over 13 lazy dogs!";
         if (p.Convert(p.Convert(all, true), false) != all) failed++;
+        if (e.IsFromA(rows[2, 3]) != false) failed++;
+        if (e.Convert("cancio\u0301n", false) != "canci'on") failed++; // accent as a separate character
+        if (j.IsFromA(rows[8, 3]) != false) failed++;
+        if (j.IsFromA("konnichiha") != true) failed++;
+        if (j.Convert("konnnichiha", true) != rows[8, 3]) failed++;
+        if (j.Convert("\u30AB\u30E1\u30E9", false) != "kamera") failed++; // katakana
         if (Settings.Problem(Settings.Shift, 'A') == null) failed++;
         if (Settings.Problem(Settings.Win | Settings.Shift, 0xC0) != null) failed++;
-        foreach (IntPtr h in new[] { en, th })
-            if (Array.IndexOf(before, h, 0, count) < 0) Native.UnloadKeyboardLayout(h);
+        foreach (Keyboard k in Keyboard.All()) Layout.Of(k); // every language in the list must load
         return failed;
     }
 }

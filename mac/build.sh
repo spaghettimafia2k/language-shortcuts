@@ -8,8 +8,9 @@ mkdir -p dist build/icon.iconset "$app/Contents/MacOS" "$app/Contents/Resources"
 
 for arch in arm64 x86_64; do
   swiftc -O -target "$arch-apple-macos11.0" mac/main.swift -o "build/$arch" &
+  pids="${pids:-} $!"
 done
-wait
+for pid in $pids; do wait "$pid"; done
 lipo -create build/arm64 build/x86_64 -output "$app/Contents/MacOS/LanguageShortcuts"
 
 for s in 16 32 128 256 512; do

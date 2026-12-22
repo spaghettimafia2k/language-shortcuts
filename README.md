@@ -7,20 +7,33 @@ Did you type with the wrong keyboard language? Select the text and press a short
 | `l;ylfu` | Thai keyboard | `สวัสดี` |
 | `้ำสสน` | English keyboard | `hello` |
 
-It is for Windows and Mac. It works with Thai, English, and other languages that have a normal keyboard layout. It does not translate words, and it does not use the internet.
+It is for Windows and Mac. It does not translate words, and it does not use the internet.
+
+## Languages
+
+You can use these languages without their keyboard on your computer:
+English, Thai, Spanish (Spain and Latin America), French, Japanese, German, Italian, Portuguese (Brazil and Portugal), Russian, Ukrainian, Greek, Arabic, Hebrew.
+
+For a different language, add its keyboard to your computer. Then you can choose it in the settings.
+
+| You typed on an English keyboard | Language | You get |
+|---|---|---|
+| `canci'on` | Spanish | `canción` |
+| `[etes` | French | `êtes` |
+| `konnichiha` | Japanese | `こんにちは` |
 
 [ภาษาไทย](#ภาษาไทย)
 
 ## Download
 
-- **Windows 10 / 11:** [LanguageShortcuts-Windows.zip](../../releases/latest/download/LanguageShortcuts-Windows.zip)
+- **Windows 10 / 11:** [LanguageShortcuts-Setup.exe](../../releases/latest/download/LanguageShortcuts-Setup.exe) or the same file as a [zip](../../releases/latest/download/LanguageShortcuts-Windows.zip)
 - **macOS 11 or newer:** [LanguageShortcuts-Mac.zip](../../releases/latest/download/LanguageShortcuts-Mac.zip)
 
 You install it one time. It starts with your computer and stays until you uninstall it.
 
 ### Install on Windows
 
-1. Open the zip file and double-click `LanguageShortcuts-Setup.exe`.
+1. Open `LanguageShortcuts-Setup.exe`. If you downloaded the zip file, open the zip first.
 2. If Windows shows "Windows protected your PC", click **More info**, then **Run anyway**. The app has no paid certificate, so Windows does not know the publisher.
 3. Click **OK** to install.
 
@@ -47,7 +60,7 @@ The app finds the direction from the text. It also switches your active keyboard
 
 1. Open the settings. On Windows, double-click the icon near the clock. On Mac, click **A⇄ก** in the menu bar.
 2. Click the shortcut box and press 2 or more keys together. One of them must be Ctrl, Alt or Win (Mac: Command, Control or Option).
-3. Choose the two keyboards. The list shows the keyboards that are installed on your computer.
+3. Choose the two languages.
 4. Click **Save**.
 
 ## Uninstall
@@ -60,7 +73,10 @@ The app finds the direction from the text. It also switches your active keyboard
 - The app copies and pastes the text for you, then puts your old clipboard back. Windows clipboard history (Win+V) can show the original text.
 - It does nothing in terminal windows.
 - On Windows, it cannot change text in a program that runs as administrator.
-- Input methods that build characters from many keys (Chinese, Japanese) are not supported.
+- Japanese changes romaji to hiragana. It does not make kanji, and it cannot change kanji back. From kana to romaji it uses one spelling, for example `shi` and not `si`.
+- English, Spanish and French use many of the same letters. If the text does not show its language, the app uses your active keyboard to choose the direction.
+- The app can switch the active keyboard only to a keyboard that is on your computer.
+- Chinese and Korean are not supported.
 - Some editors copy the full line when no text is selected. Select text first.
 - On Mac, you must give the Accessibility permission again after you install a new version.
 
@@ -75,11 +91,12 @@ The app finds the direction from the text. It also switches your active keyboard
 
 พิมพ์ผิดภาษาใช่ไหม? เลือกข้อความแล้วกดปุ่มลัด. แอปเปลี่ยนข้อความเป็นอีกภาษาให้.
 ตัวอย่าง: `l;ylfu` → `สวัสดี` และ `้ำสสน` → `hello`
+ใช้ได้กับภาษาไทย อังกฤษ สเปน ฝรั่งเศส ญี่ปุ่น (โรมาจิเป็นฮิรางานะ) และภาษาอื่น.
 
 ### ติดตั้งบน Windows
 
-1. ดาวน์โหลด [LanguageShortcuts-Windows.zip](../../releases/latest/download/LanguageShortcuts-Windows.zip).
-2. เปิดไฟล์ zip แล้วดับเบิลคลิก `LanguageShortcuts-Setup.exe`.
+1. ดาวน์โหลด [LanguageShortcuts-Setup.exe](../../releases/latest/download/LanguageShortcuts-Setup.exe).
+2. ดับเบิลคลิกไฟล์ที่ดาวน์โหลด.
 3. ถ้า Windows แสดง "Windows protected your PC" ให้คลิก **More info** แล้วคลิก **Run anyway**.
 4. คลิก **OK**.
 

@@ -1,2 +1,12 @@
 dist/
 build/
+bin/
+obj/
+.vs/
+.env*
+*.pdb
+*.user
+*.pfx
+*.p12
+*.key
+*.snk
