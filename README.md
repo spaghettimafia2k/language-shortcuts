@@ -1,5 +1,16 @@
 # Language Shortcuts
 
+## ⬇️ Download
+
+| Windows 10 / 11 | macOS 11 or newer |
+|---|---|
+| **[Download LanguageShortcuts-Setup.exe](../../releases/latest/download/LanguageShortcuts-Setup.exe)** | **[Download LanguageShortcuts-Mac.zip](../../releases/latest/download/LanguageShortcuts-Mac.zip)** |
+| or the same file as a [zip](../../releases/latest/download/LanguageShortcuts-Windows.zip) | |
+
+The files are not in the code list above. All versions are on the [Releases page](../../releases).
+
+## What it does
+
 Did you type with the wrong keyboard language? Select the text and press a shortcut. The text changes to the other language.
 
 | You typed | You wanted | You get |
@@ -24,10 +35,7 @@ For a different language, add its keyboard to your computer. Then you can choose
 
 [ภาษาไทย](#ภาษาไทย)
 
-## Download
-
-- **Windows 10 / 11:** [LanguageShortcuts-Setup.exe](../../releases/latest/download/LanguageShortcuts-Setup.exe) or the same file as a [zip](../../releases/latest/download/LanguageShortcuts-Windows.zip)
-- **macOS 11 or newer:** [LanguageShortcuts-Mac.zip](../../releases/latest/download/LanguageShortcuts-Mac.zip)
+## Install
 
 You install it one time. It starts with your computer and stays until you uninstall it.
 
