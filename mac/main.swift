@@ -280,16 +280,24 @@ struct LayoutPair {
     private var bToA: [String: String] = [:]
     private var inA = Set<String>()
     private var inB = Set<String>()
+    // Characters that need the Option key. People type an accent key and a letter instead, if that is possible.
+    private var optionA = Set<String>()
+    private var optionB = Set<String>()
 
     init(_ a: Keyboard, _ b: Keyboard) {
         self.a = a
         self.b = b
         // Order matters: when one character is on two keys, the plain key wins.
         for modifiers in [0, shiftKey, optionKey, optionKey | shiftKey] {
+            let plainA = inA, plainB = inB
             for key in typingKeys {
                 let ca = a.character(key, modifiers), cb = b.character(key, modifiers)
                 LayoutPair.add(ca, cb, &aToB, &inA)
                 LayoutPair.add(cb, ca, &bToA, &inB)
+            }
+            if modifiers & optionKey != 0 {
+                optionA.formUnion(inA.subtracting(plainA))
+                optionB.formUnion(inB.subtracting(plainB))
             }
         }
     }
@@ -326,13 +334,19 @@ struct LayoutPair {
     }
 
     func convert(_ text: String, fromA: Bool) -> String {
-        let map = fromA ? aToB : bToA
+        let map = fromA ? aToB : bToA, option = fromA ? optionA : optionB
         // Scalars, not Characters: a Thai vowel or tone mark is its own key press.
         var input = Accent.joinMarks(text)
         if (fromA ? a : b).japanese { input = Kana.toRomaji(input) }
         var result = ""
         var i = 0
         outer: while i < input.count {
+            if option.contains(String(input[i])), let parts = Accent.split(input[i]),
+               !option.contains(parts.mark), let accent = map[parts.mark] {
+                result += accent + (map[parts.letter] ?? parts.letter)
+                i += 1
+                continue
+            }
             // Some keys type more than one character (Arabic lam-alef), so try the longest match first.
             for length in stride(from: min(3, input.count - i), to: 0, by: -1) {
                 var part = String.UnicodeScalarView()
